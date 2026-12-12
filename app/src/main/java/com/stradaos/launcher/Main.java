@@ -555,8 +555,13 @@ public class Main extends Activity {
     static final int[] IDLE_COLORS = {0xFFFFFFFF, 0, 0xFF9AA0A8, 0xFFFFB13B};   // 0 = color de acento
     private FrameLayout idleView;
     private TextView idleClock, idleDate, idleSpeedTv;
+    private LinearLayout idleMusicBox;
+    private TextView idleMusicTitle, idleMusicArtist;
+    private ImageView idleMusicArt;
+    private TextView idleWeatherTv, idleGpsTv, idleStatusTv;
     private Gauge idleGauge;
     private boolean idleSwallow;
+    private boolean idleExiting;
 
     private final Runnable idleRun = new Runnable() { public void run() { showIdle(); } };
 
@@ -568,7 +573,7 @@ public class Main extends Activity {
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent e) {
-        if (idleView != null || idleSwallow) {
+        if (idleView != null || idleSwallow || idleExiting) {
             // el toque que despierta la pantalla no hace nada más
             if (e.getAction() == MotionEvent.ACTION_DOWN) { hideIdle(); idleSwallow = true; }
             if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) { idleSwallow = false; idleReset(); }
@@ -584,7 +589,7 @@ public class Main extends Activity {
     }
 
     private void showIdle() {
-        if (root == null || idleView != null) return;
+        if (root == null || idleView != null || idleExiting) return;
         float keep = s;
         s = uiS > 0 ? uiS : s;
         try { showIdle0(); } catch (Throwable ignored) { } finally { s = keep; }
@@ -639,17 +644,95 @@ public class Main extends Activity {
             if (vertical) lp.topMargin = (int) gap; else lp.leftMargin = (int) (gap * 1.5f);
             box.addView(speed, lp);
         }
+        if (prefs.getBoolean("idle_music", false)) {
+            idleMusicBox = new LinearLayout(this);
+            idleMusicBox.setOrientation(LinearLayout.HORIZONTAL);
+            idleMusicBox.setGravity(Gravity.CENTER_VERTICAL);
+            idleMusicBox.setVisibility(View.GONE);
+            float artSize = 72 * s * f;
+            idleMusicArt = new ImageView(this);
+            idleMusicArt.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            idleMusicArt.setBackground(round(0x18FFFFFF, 12));
+            idleMusicArt.setImageBitmap(asset("ic/music_note.png"));
+            idleMusicBox.addView(idleMusicArt, new LinearLayout.LayoutParams((int) artSize, (int) artSize));
+            LinearLayout musicText = new LinearLayout(this);
+            musicText.setOrientation(LinearLayout.VERTICAL);
+            musicText.setPadding((int) (12 * s), 0, 0, 0);
+            idleMusicTitle = tv("", (int) (26 * f), col, true);
+            idleMusicTitle.setSingleLine(true);
+            idleMusicTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            idleMusicArtist = tv("", (int) (18 * f), col, false);
+            idleMusicArtist.setAlpha(0.7f);
+            idleMusicArtist.setSingleLine(true);
+            idleMusicArtist.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            idleMusicArtist.setPadding(0, (int) (4 * s), 0, 0);
+            musicText.addView(idleMusicTitle);
+            musicText.addView(idleMusicArtist);
+            idleMusicBox.addView(musicText, new LinearLayout.LayoutParams((int) (280 * s * f), -2));
+            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-2, -2);
+            if (vertical) mlp.topMargin = (int) (30 * s); else mlp.leftMargin = (int) (40 * s);
+            box.addView(idleMusicBox, mlp);
+        }
         ov.addView(box, new FrameLayout.LayoutParams(-1, -1));
+        boolean idleWeather = prefs.getBoolean("idle_weather", false);
+        boolean idleGps = prefs.getBoolean("idle_gps", false);
+        boolean idleStatus = prefs.getBoolean("idle_status", false);
+        if (idleWeather || idleGps || idleStatus) {
+            LinearLayout details = new LinearLayout(this);
+            details.setOrientation(LinearLayout.VERTICAL);
+            details.setGravity(Gravity.CENTER_HORIZONTAL);
+            if (idleWeather) {
+                idleWeatherTv = tv("", (int) (18 * s * f), col, false);
+                idleWeatherTv.setGravity(Gravity.CENTER);
+                idleWeatherTv.setAlpha(0.75f);
+                details.addView(idleWeatherTv);
+            }
+            if (idleGps) {
+                idleGpsTv = tv("", (int) (18 * s * f), col, false);
+                idleGpsTv.setGravity(Gravity.CENTER);
+                idleGpsTv.setAlpha(0.75f);
+                idleGpsTv.setPadding(0, (int) (6 * s), 0, 0);
+                details.addView(idleGpsTv);
+            }
+            if (idleStatus) {
+                idleStatusTv = tv("", (int) (14 * s * f), col, false);
+                idleStatusTv.setGravity(Gravity.CENTER);
+                idleStatusTv.setAlpha(0.65f);
+                idleStatusTv.setPadding(0, (int) (8 * s), 0, 0);
+                details.addView(idleStatusTv);
+            }
+            FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            dlp.bottomMargin = (int) (28 * s);
+            ov.addView(details, dlp);
+        }
         idleView = ov;
         root.addView(ov, new FrameLayout.LayoutParams(-1, -1));
+        ov.setAlpha(0f);
+        ov.animate().cancel();
+        ov.animate().alpha(1f).setDuration(prefs.getBoolean("idle_dim", false) ? 900 : 300).withLayer().start();
         updateIdleClock();
+        updateIdleMusic();
+        updateIdleDetails();
         setGps(lastOk, lastKmh);
     }
 
     private void hideIdle() {
         if (idleView == null) return;
-        try { root.removeView(idleView); } catch (Throwable ignored) { }
+        final FrameLayout leaving = idleView;
+        leaving.animate().cancel();
+        idleExiting = true;
+        idleSwallow = true;
         idleView = null; idleClock = idleDate = idleSpeedTv = null; idleGauge = null;
+        idleMusicBox = null;
+        idleMusicTitle = idleMusicArtist = null;
+        idleMusicArt = null;
+        idleWeatherTv = idleGpsTv = idleStatusTv = null;
+        leaving.animate().alpha(0f).setDuration(250).withLayer()
+            .withEndAction(new Runnable() { public void run() {
+                try { root.removeView(leaving); } catch (Throwable ignored) { }
+                idleExiting = false;
+                idleSwallow = false;
+            } }).start();
     }
 
     private void updateIdleClock() {
@@ -660,6 +743,70 @@ public class Main extends Activity {
         idleClock.setText(I18n.sdf(h24 ? "HH:mm" : "h:mm").format(now));
         String d = I18n.sdf(I18n.datePattern()).format(now);
         idleDate.setText(d.substring(0, 1).toUpperCase(I18n.loc) + d.substring(1));
+        updateIdleDetails();
+    }
+
+    private void updateIdleMusic() {
+        if (idleMusicBox == null) return;
+        if (!prefs.getBoolean("idle_music", false)
+                || (curTitle == null && curArtist == null)) {
+            idleMusicBox.setVisibility(View.GONE);
+            return;
+        }
+        boolean playing;
+        if (playingState != null) playing = playingState;
+        else {
+            AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+            playing = am.isMusicActive();
+        }
+        if (!playing) {
+            idleMusicBox.setVisibility(View.GONE);
+            return;
+        }
+        idleMusicTitle.setText(curTitle != null ? curTitle : (curSource != null ? I18n.t(curSource) : ""));
+        idleMusicArtist.setText(curArtist != null ? curArtist : "");
+        idleMusicArt.setImageBitmap(curArt != null ? curArt : asset("ic/music_note.png"));
+        idleMusicBox.setVisibility(View.VISIBLE);
+    }
+
+    private void updateIdleDetails() {
+        if (idleWeatherTv != null) {
+            Weather.Now n = prefs.getBoolean("weather_on", true) ? weatherNow : null;
+            if (n == null) idleWeatherTv.setText(I18n.t("Clima no disponible"));
+            else idleWeatherTv.setText(Math.round(n.temp) + "°" + n.unit + " · " + I18n.t(Weather.describe(n.code)));
+        }
+        if (idleGpsTv != null) {
+            String road = RoadName.current();
+            idleGpsTv.setText(lastOk
+                    ? (road != null ? "GPS · " + road : "GPS")
+                    : I18n.t(gpsState() == 1 ? "Sin permiso" : gpsState() == 2 ? "GPS apagado" : "Buscando GPS"));
+        }
+        if (idleStatusTv != null) {
+            StringBuilder status = new StringBuilder();
+            android.net.wifi.WifiManager wm = wifiMgr();
+            try {
+                if (wm != null && wm.isWifiEnabled()) status.append("Wi-Fi");
+            } catch (Throwable ignored) { }
+            try {
+                android.bluetooth.BluetoothAdapter bt = android.bluetooth.BluetoothAdapter.getDefaultAdapter();
+                if (bt != null && bt.isEnabled()) {
+                    if (status.length() > 0) status.append(" · ");
+                    status.append("BT");
+                }
+            } catch (Throwable ignored) { }
+            try {
+                Intent battery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                if (battery != null) {
+                    int level = battery.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1);
+                    int scale = battery.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1);
+                    if (level >= 0 && scale > 0) {
+                        if (status.length() > 0) status.append(" · ");
+                        status.append((level * 100) / scale).append("%");
+                    }
+                }
+            } catch (Throwable ignored) { }
+            idleStatusTv.setText(status.length() == 0 ? "—" : status.toString());
+        }
     }
 
     /** Android 6+: respuesta a la solicitud de permisos. */
@@ -1521,6 +1668,10 @@ public class Main extends Activity {
     private void build0(int W, int H) {
         root.removeAllViews();
         idleView = null; idleClock = idleDate = idleSpeedTv = null; idleGauge = null;
+        idleMusicBox = null;
+        idleMusicTitle = idleMusicArtist = null;
+        idleMusicArt = null;
+        idleWeatherTv = idleGpsTv = idleStatusTv = null;
         // versión de prueba: simular otra pantalla (p. ej. una ancha de 1920x720 en una tablet)
         int sim = getPackageName().endsWith(".debug") ? prefs.getInt("sim_screen", 0) : 0;
         if (sim > 0) {
@@ -10682,6 +10833,7 @@ public class Main extends Activity {
         lastKmh = kmh;
         lastOk = ok;
         if (!ok && speedTv != null) lastFix = 0;
+        updateIdleDetails();
         showSpeed();
     }
 
@@ -11531,6 +11683,7 @@ public class Main extends Activity {
     }
 
     private void renderTrack() {
+        updateIdleMusic();
         if (trackTv == null) return;
         if (curTitle == null && curArtist == null) {
             notifHint = wantsNotifAccess();
@@ -12699,6 +12852,7 @@ public class Main extends Activity {
                     // sin datos, o con el pronóstico guardado (#46): reintenta en 5 min para traer el de internet
                     if (n == null || n.cachedAt > 0) weatherAt = SystemClock.elapsedRealtime() - 25 * 60 * 1000L;
                     showWeather();
+                    updateIdleDetails();
                 }});
             }
         });
@@ -13715,7 +13869,7 @@ public class Main extends Activity {
         // 2.22: pantalla en reposo (#27, #28), apagada por defecto
         LinearLayout idl = section(body, "Pantalla en reposo");
         final boolean idleOn = prefs.getBoolean("idle_on", false);
-        toggle(idl, "Pantalla en reposo", "Si no tocas la pantalla un rato, se pone negra con la hora, la fecha y la velocidad. Un toque la quita",
+        toggle(idl, "Pantalla en reposo", "Si no tocas la pantalla un rato, se pone negra con la hora, la fecha y la información que habilites. Un toque la quita",
             idleOn, new IntCb() { public void on(int i) {
                 prefs.edit().putBoolean("idle_on", i == 1).apply(); idleReset(); showSettings(settingsCat);
             }});
@@ -13739,6 +13893,26 @@ public class Main extends Activity {
             choice(idl, "Color de la letra", null, new String[]{"Blanco", "Color de acento", "Gris suave", "Ámbar"},
                 prefs.getInt("idle_color", 0), new IntCb() { public void on(int i) {
                     prefs.edit().putInt("idle_color", i).apply(); showSettings(settingsCat);
+                }});
+            toggle(idl, "Música", "Mostrar la portada, la canción y el artista cuando haya música sonando",
+                prefs.getBoolean("idle_music", false), new IntCb() { public void on(int i) {
+                    prefs.edit().putBoolean("idle_music", i == 1).apply(); showSettings(settingsCat);
+                }});
+            toggle(idl, "Escurecimiento gradual", "Fundir suavemente la pantalla hasta el modo negro",
+                prefs.getBoolean("idle_dim", false), new IntCb() { public void on(int i) {
+                    prefs.edit().putBoolean("idle_dim", i == 1).apply(); showSettings(settingsCat);
+                }});
+            toggle(idl, "Clima", "Mostrar temperatura y condición meteorológica",
+                prefs.getBoolean("idle_weather", false), new IntCb() { public void on(int i) {
+                    prefs.edit().putBoolean("idle_weather", i == 1).apply(); showSettings(settingsCat);
+                }});
+            toggle(idl, "GPS en reposo", "Mostrar la calle actual debajo del reloj",
+                prefs.getBoolean("idle_gps", false), new IntCb() { public void on(int i) {
+                    prefs.edit().putBoolean("idle_gps", i == 1).apply(); showSettings(settingsCat);
+                }});
+            toggle(idl, "Estado discreto", "Mostrar Wi-Fi, Bluetooth y batería",
+                prefs.getBoolean("idle_status", false), new IntCb() { public void on(int i) {
+                    prefs.edit().putBoolean("idle_status", i == 1).apply(); showSettings(settingsCat);
                 }});
             row(idl, "Ver ahora", "Toca la pantalla para volver", null, new Runnable() { public void run() { showIdle(); } });
         }
